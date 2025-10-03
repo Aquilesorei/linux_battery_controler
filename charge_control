@@ -1,0 +1,133 @@
+#!/bin/bash
+
+# Get the directory where the script is located
+SCRIPT_DIR=$(dirname "$(realpath "$0")")
+
+# Configuration file path
+CONFIG_FILE="$SCRIPT_DIR/battery_monitor.ini"
+
+# Function to read INI file values
+read_config() {
+    local section="$1"
+    local key="$2"
+    local config_file="$3"
+    
+    # Read value from INI file, removing quotes and comments
+    awk -F '=' -v section="[$section]" -v key="$key" '
+        $0 == section { in_section = 1; next }
+        /^\[/ { in_section = 0; next }
+        in_section && $1 == key {
+            gsub(/^[ \t]*|[ \t]*$/, "", $2)  # trim whitespace
+            gsub(/^"|"|[ \t]*;.*$/, "", $2)  # remove quotes and comments
+            print $2
+            exit
+        }
+    ' "$config_file"
+}
+
+# Check if config file exists
+if [[ ! -f "$CONFIG_FILE" ]]; then
+    echo "Error: Configuration file $CONFIG_FILE not found. Exiting."
+    exit 1
+fi
+
+# Read configuration values
+LOW_THRESHOLD=$(read_config "settings" "low_threshold" "$CONFIG_FILE")
+FULL_THRESHOLD=$(read_config "settings" "full_threshold" "$CONFIG_FILE")
+CHECK_INTERVAL_LOW=$(read_config "settings" "check_interval_low" "$CONFIG_FILE")
+CHECK_INTERVAL_HIGH=$(read_config "settings" "check_interval_high" "$CONFIG_FILE")
+ENABLE_LOGGING=$(read_config "settings" "enable_logging" "$CONFIG_FILE")
+LOG_FILE_NAME=$(read_config "settings" "log_file" "$CONFIG_FILE")
+BATTERY_LOW_SOUND=$(read_config "settings" "battery_low_sound" "$CONFIG_FILE")
+BATTERY_FULL_SOUND=$(read_config "settings" "battery_full_sound" "$CONFIG_FILE")
+
+# Set default values if config reading failed
+LOW_THRESHOLD=${LOW_THRESHOLD:-20}
+FULL_THRESHOLD=${FULL_THRESHOLD:-80}
+CHECK_INTERVAL_LOW=${CHECK_INTERVAL_LOW:-60}
+CHECK_INTERVAL_HIGH=${CHECK_INTERVAL_HIGH:-30}
+ENABLE_LOGGING=${ENABLE_LOGGING:-true}
+LOG_FILE_NAME=${LOG_FILE_NAME:-battery_monitor.log}
+BATTERY_LOW_SOUND=${BATTERY_LOW_SOUND:-audio/battery_low.wav}
+BATTERY_FULL_SOUND=${BATTERY_FULL_SOUND:-audio/battery_full.wav}
+
+# Construct full paths
+LOG_FILE="$SCRIPT_DIR/$LOG_FILE_NAME"
+BATTERY_LOW="$SCRIPT_DIR/$BATTERY_LOW_SOUND"
+BATTERY_FULL="$SCRIPT_DIR/$BATTERY_FULL_SOUND"
+
+# Function to log messages
+log() {
+    local message="$1"
+    if [[ "$ENABLE_LOGGING" == "true" ]]; then
+        echo "$(date '+%Y-%m-%d %H:%M:%S') - $message" >> "$LOG_FILE"
+    fi
+}
+
+# Ensure the audio files exist
+if [[ ! -f "$BATTERY_FULL" || ! -f "$BATTERY_LOW" ]]; then
+    log "Error: Sound files not found in the 'audio' folder. Please check."
+    exit 1
+fi
+
+# Initialize previous capacity variable
+prev_capacity=0
+
+# Function to handle graceful exit
+trap 'log "Script terminated."; exit 0' SIGINT SIGTERM
+
+# Log script start
+log "Battery monitor script started."
+log "Configuration loaded: Low=$LOW_THRESHOLD%, Full=$FULL_THRESHOLD%, Intervals=${CHECK_INTERVAL_LOW}s/${CHECK_INTERVAL_HIGH}s, Logging=$ENABLE_LOGGING"
+
+while true; do
+    # Check if battery files exist to avoid errors
+    if [[ ! -f /sys/class/power_supply/BAT1/capacity || ! -f /sys/class/power_supply/BAT1/status ]]; then
+        log "Error: Battery information not found. Exiting."
+        exit 1
+    fi
+
+    # Get battery capacity and status
+    capacity=$(cat /sys/class/power_supply/BAT1/capacity)
+    status=$(cat /sys/class/power_supply/BAT1/status)
+
+    # Log the current battery status
+   # log "Battery capacity: $capacity%, Status: $status."
+
+    # Notify and play sound if battery is full and still charging
+    if [[ "$capacity" -ge "$FULL_THRESHOLD" && "$status" == "Charging" ]]; then
+        log "Battery Full: Capacity is $capacity% (threshold: $FULL_THRESHOLD%). Notifying user."
+        /usr/bin/notify-send "Battery Full" "Capacity: $capacity%. Please unplug your charger."
+        # Try to play sound using the active user session
+        if ! PULSE_RUNTIME_PATH="/run/user/$UID/pulse" /usr/bin/paplay "$BATTERY_FULL" 2>/dev/null; then
+            if ! /usr/bin/aplay "$BATTERY_FULL" 2>/dev/null; then
+                log "Warning: Could not play battery full sound"
+            fi
+        fi
+    fi
+
+    # Notify and play sound if battery is low
+    if [[ "$capacity" -le "$LOW_THRESHOLD" && "$status" != "Charging" ]]; then
+        log "Battery Low: Capacity is $capacity% (threshold: $LOW_THRESHOLD%). Notifying user."
+        /usr/bin/notify-send "Battery Low" "Capacity: $capacity%. Please connect your charger."
+        # Try to play sound using the active user session
+        if ! PULSE_RUNTIME_PATH="/run/user/$UID/pulse" /usr/bin/paplay "$BATTERY_LOW" 2>/dev/null; then
+            if ! /usr/bin/aplay "$BATTERY_LOW" 2>/dev/null; then
+                log "Warning: Could not play battery low sound"
+            fi
+        fi
+    fi
+
+    # Adjust sleep interval based on battery percentage
+    if [[ "$capacity" -lt "$FULL_THRESHOLD" ]]; then
+        #log "Sleeping for $CHECK_INTERVAL_LOW seconds (capacity < $FULL_THRESHOLD%)."
+        sleep "$CHECK_INTERVAL_LOW"  # Pause for configured interval if capacity is less than full threshold
+    else
+        #log "Sleeping for $CHECK_INTERVAL_HIGH seconds (capacity >= $FULL_THRESHOLD%)."
+        sleep "$CHECK_INTERVAL_HIGH"  # Pause for configured interval if capacity is at or above full threshold
+    fi
+
+    # Update the previous capacity
+    prev_capacity="$capacity"
+done
+

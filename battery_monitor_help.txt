@@ -1,0 +1,14 @@
+# Check service status
+systemctl --user status battery-monitor.service
+
+# Stop the service
+systemctl --user stop battery-monitor.service
+
+# Start the service
+systemctl --user start battery-monitor.service
+
+# Restart the service
+systemctl --user restart battery-monitor.service
+
+# View logs
+tail -f /home/aquiles/executables/battery_monitor.log
