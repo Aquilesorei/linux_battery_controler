@@ -19,6 +19,7 @@ battery_conrtroler/
 ├── charge_control              # Main battery monitoring script
 ├── battery_monitor.ini         # Configuration file
 ├── battery_monitor_help.txt    # Service management commands
+├── setup_service.sh            # Automated systemd service setup script
 ├── audio/                      # Audio notification files
 │   ├── battery_full.wav        # Sound for full battery alert
 │   ├── battery_full.mp3        # Alternative format
@@ -72,21 +73,101 @@ battery_full_sound="audio/battery_full.wav"
 ./charge_control
 ```
 
-### Run as Background Service
-For continuous monitoring, you can run it as a systemd user service:
+### Setup as Systemd Service (Recommended)
+
+For continuous monitoring, set up the battery controller as a systemd user service.
+
+#### Quick Setup (Automated)
+
+Use the provided setup script for automatic configuration:
+
+```bash
+./setup_service.sh
+```
+
+This script will:
+- Create the systemd service file with correct paths
+- Enable and start the service automatically
+- Show you the service status and useful commands
+
+#### Manual Setup (Step by Step)
+
+#### 1. Create the Service File
+
+Create a systemd service file:
+
+```bash
+# Create the systemd user directory if it doesn't exist
+mkdir -p ~/.config/systemd/user
+
+# Create the service file
+cat > ~/.config/systemd/user/battery-monitor.service << 'EOF'
+[Unit]
+Description=Battery Monitor Service
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/aquiles/battery_conrtroler/charge_control
+Restart=always
+RestartSec=10
+Environment=DISPLAY=:0
+Environment=PULSE_RUNTIME_PATH=/run/user/%i/pulse
+
+[Install]
+WantedBy=default.target
+EOF
+```
+
+**Important:** Replace `/home/aquiles/battery_conrtroler/charge_control` with the actual absolute path to your script.
+
+#### 2. Enable and Start the Service
+
+```bash
+# Reload systemd user daemon
+systemctl --user daemon-reload
+
+# Enable the service to start automatically on login
+systemctl --user enable battery-monitor.service
+
+# Start the service immediately
+systemctl --user start battery-monitor.service
+```
+
+#### 3. Service Management Commands
 
 ```bash
 # Check service status
 systemctl --user status battery-monitor.service
 
-# Start the service
-systemctl --user start battery-monitor.service
+# View service logs
+journalctl --user -u battery-monitor.service -f
 
 # Stop the service
 systemctl --user stop battery-monitor.service
 
 # Restart the service
 systemctl --user restart battery-monitor.service
+
+# Disable auto-start
+systemctl --user disable battery-monitor.service
+```
+
+#### 4. Enable User Services at Boot (Optional)
+
+To ensure the service starts even when you're not logged in:
+
+```bash
+# Enable lingering for your user
+sudo loginctl enable-linger $USER
+```
+
+### Alternative: Run Once
+
+For testing or one-time use:
+
+```bash
+./charge_control
 ```
 
 ### View Logs
@@ -127,6 +208,20 @@ And update the script accordingly (lines 85, 91-92 in `charge_control`).
 - Ensure audio files exist in the `audio/` directory
 - Check if `paplay` or `aplay` commands work manually
 - Verify audio system is running
+
+### Service Issues
+- **Service fails to start**: Check the service status and logs:
+  ```bash
+  systemctl --user status battery-monitor.service
+  journalctl --user -u battery-monitor.service -n 20
+  ```
+- **No audio notifications**: Ensure `PULSE_RUNTIME_PATH` environment variable is correct in the service file
+- **No desktop notifications**: Make sure `DISPLAY=:0` is set correctly in the service file
+- **Service doesn't start at boot**: Enable user lingering:
+  ```bash
+  sudo loginctl enable-linger $USER
+  ```
+- **Wrong script path**: Update the `ExecStart` path in the service file to match your installation location
 
 ### Permission Issues
 - Make sure the script is executable: `chmod +x charge_control`
